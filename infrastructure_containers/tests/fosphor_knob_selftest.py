@@ -5,6 +5,7 @@
 at start, and fails if any of them crashed.
 """
 import ctypes
+import functools
 import glob
 import os
 import re
@@ -82,8 +83,9 @@ def uhd_images():
                                                     sorted(images - UHD_IMAGES)))
 
 
-@check('every ELF file finds its libraries')
-def libraries():
+@functools.lru_cache(maxsize=None)
+def ldd_output():
+    """How many ELF files LIBRARY_DIRS hold, and [(file, [ldd's lines for it])]."""
     files = []
     for pattern in LIBRARY_DIRS:
         for top in glob.glob(pattern):
@@ -96,32 +98,35 @@ def libraries():
                         if f.read(4) != b'\x7fELF':
                             continue
                     files.append(path)
-    broken = {}
+    output = []
     for start in range(0, len(files), 200):
         batch = files[start:start + 200]
         out = subprocess.run(['ldd'] + batch, capture_output=True, text=True).stdout
-        current = batch[0]
+        output.append((batch[0], []))
         for line in out.splitlines():
             if not line.startswith('\t') and line.endswith(':'):
-                current = line[:-1]
-            elif 'not found' in line:
+                output.append((line[:-1], []))
+            else:
+                output[-1][1].append(line)
+    return len(files), output
+
+
+@check('every ELF file finds its libraries')
+def libraries():
+    count, output = ldd_output()
+    broken = {}
+    for path, lines in output:
+        for line in lines:
+            if 'not found' in line:
                 lib = line.split()[0]
                 # plugins that link a sibling the program loads first, like
                 # pocl's device libraries
-                if not os.path.exists(os.path.join(os.path.dirname(current), lib)):
-                    broken.setdefault(current, []).append(lib)
+                if not os.path.exists(os.path.join(os.path.dirname(path), lib)):
+                    broken.setdefault(path, []).append(lib)
     if broken:
         raise RuntimeError('; '.join('%s needs %s' % (f, ', '.join(libs))
                                      for f, libs in sorted(broken.items())[:20]))
-    return '%d files' % len(files)
-
-
-@check('a single LLVM')
-def single_llvm():
-    versions = sorted(os.path.basename(d) for d in glob.glob('/usr/lib/llvm/*'))
-    if len(versions) != 1:
-        raise RuntimeError('LLVM %s installed' % ', '.join(versions))
-    return 'LLVM ' + versions[0]
+    return '%d files' % count
 
 
 @check('OpenGL on llvmpipe')
@@ -294,6 +299,28 @@ def opencl():
         raise RuntimeError('%s; platforms: %s'
                            % ('; '.join(problems) or "pocl's CPU device is missing", seen))
     return '%s; fosphor picks %s' % ('; '.join(seen), best[1])
+
+
+@check('Mesa and every OpenCL driver use one LLVM')
+def one_llvm():
+    """Other LLVMs may be installed: depclean keeps the newest llvmgold's."""
+    users = {}
+    for path, lines in ldd_output()[1]:
+        if path.startswith('/usr/lib/llvm/'):
+            continue
+        for version in re.findall(r'=> /usr/lib/llvm/([^/]+)/', '\n'.join(lines)):
+            users.setdefault(version, set()).add(path)
+    with open('/proc/self/maps') as f:
+        loaded = set(re.findall(r' /usr/lib/llvm/([^/]+)/', f.read()))
+    if not loaded:
+        raise RuntimeError('OpenGL and OpenCL loaded no LLVM')
+    for version in loaded:
+        users.setdefault(version, set()).add('loaded by OpenGL and OpenCL')
+    if len(users) != 1:
+        raise RuntimeError('; '.join('LLVM %s: %s' % (v, ', '.join(sorted(u)[:10]))
+                                     for v, u in sorted(users.items())))
+    installed = sorted(os.path.basename(d) for d in glob.glob('/usr/lib/llvm/*'))
+    return 'LLVM %s, of %s installed' % (*users, ', '.join(installed))
 
 
 @check('Mesa drivers and OpenCL ICDs for every GPU')

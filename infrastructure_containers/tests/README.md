@@ -5,10 +5,10 @@
 Checks the fosphor_knob image without an SDR, a knob or a GPU: the
 flowgraphs import, fosphor_knob.sh would start the wide (oversampled)
 bladeRF flowgraphs, every library still resolves after the image's cleanup,
-there is only one LLVM (two in one process crash fosphor), OpenGL on
-llvmpipe and then an OpenCL kernel on pocl's CPU device work in one process
-(as in fosphor), and Mesa's drivers and the OpenCL ICDs for pocl, Intel, ROCm
-and NVIDIA are installed. `build-fosphor_knob` runs it before pushing; by
+OpenGL on llvmpipe and then an OpenCL kernel on pocl's CPU device work in
+one process (as in fosphor), Mesa and every OpenCL driver use one LLVM (two in
+one process crash fosphor; another one that nothing uses is fine), and Mesa's
+drivers and the OpenCL ICDs for pocl, Intel, ROCm and NVIDIA are installed. `build-fosphor_knob` runs it before pushing; by
 hand, from `infrastructure_containers`:
 
 ```sh
